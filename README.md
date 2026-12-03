@@ -28,12 +28,16 @@ A command line scanner for AWS IAM policies. It reads Terraform files and policy
 
 ## Requirements
 
-- [Rust](https://rustup.rs/) stable and Cargo, to build from source
+- [Rust](https://rustup.rs/) stable and Cargo
 
 ## Install
 
+Not on crates.io yet. Build it from source:
+
 ```sh
-cargo install iam-audit-rs
+git clone https://github.com/widentonline/iam-audit-rs
+cd iam-audit-rs
+cargo install --path .
 ```
 
 ## Use
@@ -42,6 +46,9 @@ cargo install iam-audit-rs
 iam-audit-rs scan ./infra
 iam-audit-rs scan ./infra --format sarif --out iam.sarif
 iam-audit-rs scan ./infra --fail-on high
+iam-audit-rs scan ./infra --min-severity high
+iam-audit-rs files ./infra
+iam-audit-rs rules
 ```
 
 `--fail-on` sets the exit code, which is what makes the command useful as a gate:
@@ -53,27 +60,58 @@ iam-audit-rs scan ./infra --fail-on high
     sarif_file: iam.sarif
 ```
 
+Exit codes: `0` nothing at or above the threshold, `1` something was, `2` the
+scan could not run.
+
 ## What it reports
 
-| Finding | Example |
-| --- | --- |
-| Privilege escalation path | `iam:PassRole` with `lambda:CreateFunction` |
-| Risky wildcard | `s3:*` on `arn:aws:s3:::*` |
-| Confused deputy | Trust policy with no external id and no source ARN |
-| Unbounded trust | `Principal: "*"` with no condition block |
+| Rule | Finding | Example |
+| --- | --- | --- |
+| IAM001 | Privilege escalation path | `iam:PassRole` with `lambda:CreateFunction` and `lambda:InvokeFunction` |
+| IAM002 | Risky wildcard | `iam:*` on `"Resource": "*"`, or `Allow` written with `NotAction` |
+| IAM003 | Confused deputy | A service principal with no `aws:SourceArn` or `aws:SourceAccount` |
+| IAM004 | Unbounded trust | `"Principal": "*"` with no condition narrowing it |
+
+A finding is only raised where the statement granting it is unrestricted. The
+same actions scoped to one role ARN are how a deployment role is meant to look,
+and reporting those would bury the rest. A policy that allows `*` on `*`
+matches every escalation path at once, so those are collapsed into the one
+finding that matters.
+
+## What it reads
+
+- `*.tf` — `jsonencode(...)`, a raw JSON string, and `data "aws_iam_policy_document"` blocks, which are HCL rather than JSON
+- `*.json` — a policy document; a JSON file that is not one is passed over
+- Resource types: `aws_iam_policy`, `aws_iam_role` (`assume_role_policy`), `aws_iam_role_policy`, `aws_iam_user_policy`, `aws_iam_group_policy`, `aws_s3_bucket_policy`, `aws_kms_key`, `aws_sqs_queue_policy`, `aws_sns_topic_policy`, `aws_secretsmanager_secret_policy`
+
+`.terraform/`, `.git/`, `node_modules/`, `target/` and `vendor/` are skipped: a
+cached module there would be reported once per caller.
+
+An expression that needs Terraform's own evaluator — `var.actions`, a
+template, a traversal — is left unjudged rather than guessed at.
 
 ## How it works
 
 ```
-IAM policy parser -> reachability graph -> SARIF output
+policy parser -> action matching -> rules -> text / SARIF / JSON
 ```
+
+Action matching follows IAM rather than globbing: `*` crosses the `:`
+separator, `?` matches one character, and the comparison is case-insensitive.
 
 ## Tests
 
 ```sh
 cargo test --workspace
-cargo clippy -- -D warnings
+cargo clippy --all-targets -- -D warnings
+cargo fmt --all --check
 ```
+
+## Status
+
+Early. The rules and the output are covered by tests and the SARIF is valid
+against the 2.1.0 schema, but this has not yet been run against a large
+production estate. Findings and false positives are both worth an issue.
 
 ## Security
 
